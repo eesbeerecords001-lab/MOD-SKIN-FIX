@@ -1,0 +1,607 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: 'official', version: minecraft_version
+
+    runs {
+        server {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            forge_version          : forge_version,
+            forge_version_range    : forge_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+            mod_authors            : mod_authors,
+            mod_description        : mod_description
+    ]
+    inputs.properties replaceProperties
+
+    filesMatching(['META-INF/mods.toml']) {
+        expand replaceProperties + [project: project]
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.jar.archiveVersion,
+                'Implementation-Vendor'   : mod_authors
+        ])
+    }
+    finalizedBy 'reobfJar'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+2. settings.gradle
+groovy
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        maven {
+            name = 'MinecraftForge'
+            url = 'https://maven.minecraftforge.net/'
+        }
+    }
+}
+
+rootProject.name = 'premiumskinfix'
+3. gradle.properties
+properties
+org.gradle.jvmargs=-Xmx3G
+org.gradle.daemon=false
+
+minecraft_version=1.20.1
+minecraft_version_range=[1.20.1,1.21)
+forge_version=47.3.0
+forge_version_range=[47,)
+loader_version_range=[47,)
+
+mod_id=premiumskinfix
+mod_name=Premium Skin Fix
+mod_license=MIT
+mod_version=1.0.0
+mod_group_id=com.premiumskinfix
+mod_authors=PremiumSkinFix
+mod_description=Server-side fix so premium players keep their real skin on offline-mode (cracked) servers. Clients do not need to install anything.
+4. src/main/resources/META-INF/mods.toml
+toml
+modLoader="javafml"
+loaderVersion="${loader_version_range}"
+license="${mod_license}"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+authors="${mod_authors}"
+description='''${mod_description}'''
+# Server-only mod: clients (vanilla or Forge) can join without having it installed.
+displayTest="IGNORE_SERVER_VERSION"
+
+[[dependencies.${mod_id}]]
+    modId="forge"
+    mandatory=true
+    versionRange="${forge_version_range}"
+    ordering="NONE"
+    side="SERVER"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="SERVER"
+5. src/main/resources/pack.mcmeta
+json
+{
+  "pack": {
+    "description": "Premium Skin Fix resources",
+    "pack_format": 15
+  }
+}
+6. .github/workflows/build.yml
+yaml
+name: Build mod
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.8'
+
+      - name: Build
+        run: gradle build --no-daemon --stacktrace
+
+      - name: Upload the mod jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: premiumskinfix-jar
+          path: build/libs/*.jar
+          if-no-files-found: error
+7. src/main/java/com/premiumskinfix/PremiumSkinFix.java
+java
+package com.premiumskinfix;
+
+import java.util.regex.Pattern;
+
+import com.mojang.authlib.GameProfile;
+import com.mojang.authlib.properties.Property;
+import com.mojang.logging.LogUtils;
+
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.server.ServerStartingEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModLoadingContext;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.loading.FMLPaths;
+
+import org.slf4j.Logger;
+
+/**
+ * Premium Skin Fix (server side only).
+ *
+ * <p>On an offline-mode server the server invents a UUID from the player's name, so Minecraft clients cannot
+ * find the real skin of premium players. When a player logs in, this mod looks the name up at Mojang and
+ * attaches the signed skin to the player's profile BEFORE the server tells anyone about that player. Every
+ * client then receives the skin together with the player list, so nothing has to be installed client side.
+ */
+@Mod(PremiumSkinFix.MOD_ID)
+public class PremiumSkinFix {
+
+    public static final String MOD_ID = "premiumskinfix";
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final Pattern VALID_NAME = Pattern.compile("^[A-Za-z0-9_]{1,16}$");
+
+    public PremiumSkinFix() {
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, SkinFixConfig.SPEC);
+        MinecraftForge.EVENT_BUS.register(this);
+    }
+
+    @SubscribeEvent
+    public void onServerStarting(ServerStartingEvent event) {
+        SkinService.init(FMLPaths.CONFIGDIR.get().resolve("premiumskinfix-cache.json"));
+    }
+
+    @SubscribeEvent
+    public void onServerStopping(ServerStoppingEvent event) {
+        SkinService.shutdown();
+    }
+
+    /**
+     * Fired while the server loads the player's data at login, which happens before the first packet about
+     * this player is sent to anybody. That makes it the right moment to change the profile.
+     */
+    @SubscribeEvent
+    public void onPlayerLoad(PlayerEvent.LoadFromFile event) {
+        if (!SkinFixConfig.ENABLED.get()) {
+            return;
+        }
+        if (!(event.getEntity() instanceof ServerPlayer player)) {
+            return;
+        }
+
+        GameProfile profile = player.getGameProfile();
+        if (profile.getProperties().containsKey("textures")) {
+            return; // already has a skin (for example an online-mode login)
+        }
+
+        String name = profile.getName();
+        if (name == null || !VALID_NAME.matcher(name).matches()) {
+            return;
+        }
+
+        for (String blocked : SkinFixConfig.BLOCKED_NAMES.get()) {
+            if (blocked.equalsIgnoreCase(name)) {
+                LOGGER.info("[PremiumSkinFix] '{}' is on the blocked list, no skin applied.", name);
+                return;
+            }
+        }
+
+        SkinService.Entry entry = SkinService.lookup(name, SkinFixConfig.LOOKUP_TIMEOUT_MS.get());
+        if (entry == null || !entry.found) {
+            return; // not a premium name, or Mojang did not answer in time
+        }
+
+        profile.getProperties().removeAll("textures");
+        profile.getProperties().put("textures", new Property("textures", entry.value, entry.signature));
+        LOGGER.info("[PremiumSkinFix] Applied the premium skin of '{}'.", name);
+    }
+}
+8. src/main/java/com/premiumskinfix/SkinFixConfig.java
+java
+package com.premiumskinfix;
+
+import java.util.List;
+
+import net.minecraftforge.common.ForgeConfigSpec;
+
+/** Server config, generated at config/premiumskinfix-common.toml. */
+public final class SkinFixConfig {
+
+    public static final ForgeConfigSpec SPEC;
+
+    public static final ForgeConfigSpec.BooleanValue ENABLED;
+    public static final ForgeConfigSpec.IntValue LOOKUP_TIMEOUT_MS;
+    public static final ForgeConfigSpec.IntValue CACHE_HOURS;
+    public static final ForgeConfigSpec.IntValue NEGATIVE_CACHE_MINUTES;
+    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BLOCKED_NAMES;
+
+    static {
+        ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
+
+        builder.push("general");
+
+        ENABLED = builder
+                .comment("Turn the skin fix on or off.")
+                .define("enabled", true);
+
+        LOOKUP_TIMEOUT_MS = builder
+                .comment(
+                        "How long (in milliseconds) the server waits for Mojang when a player joins and their skin",
+                        "is not cached yet. This only blocks the server for names that were never looked up before.",
+                        "If Mojang is slower than this, the player joins with the default skin and the lookup",
+                        "finishes in the background, so the skin shows up the next time they join.",
+                        "Set to 0 to never wait (skins then appear from the second join).")
+                .defineInRange("lookupTimeoutMs", 3000, 0, 15000);
+
+        CACHE_HOURS = builder
+                .comment("How many hours a found skin stays cached before it is looked up again.")
+                .defineInRange("cacheHours", 24, 1, 24 * 30);
+
+        NEGATIVE_CACHE_MINUTES = builder
+                .comment("How many minutes a name that is NOT a premium account stays cached before it is checked again.")
+                .defineInRange("negativeCacheMinutes", 30, 1, 60 * 24);
+
+        BLOCKED_NAMES = builder
+                .comment(
+                        "Names that never receive a premium skin (case-insensitive).",
+                        "Stops people from joining a cracked server as a famous account to copy its skin.",
+                        "Add the names of staff or well-known players you want to protect.")
+                .defineListAllowEmpty("blockedNames",
+                        List.of("notch", "jeb_", "dinnerbone", "grumm"),
+                        o -> o instanceof String);
+
+        builder.pop();
+
+        SPEC = builder.build();
+    }
+
+    private SkinFixConfig() {
+    }
+}
+9. src/main/java/com/premiumskinfix/SkinService.java
+java
+package com.premiumskinfix;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.reflect.TypeToken;
+import com.mojang.logging.LogUtils;
+
+import org.slf4j.Logger;
+
+/**
+ * Looks up the real (premium) skin of a player name through the Mojang API and keeps the answers in a
+ * small on-disk cache so the API is not hit on every login.
+ */
+public final class SkinService {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final String USER_AGENT = "PremiumSkinFix/1.0 (Minecraft Forge server mod)";
+    private static final Pattern HEX_UUID = Pattern.compile("^[0-9a-fA-F]{32}$");
+    private static final long ERROR_BACKOFF_MS = 60_000L;
+
+    /** One cached answer. {@code found == false} means the name is not a premium account. */
+    public static final class Entry {
+        public boolean found;
+        public String value;
+        public String signature;
+        public long fetchedAt;
+    }
+
+    private static final Map<String, Entry> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, CompletableFuture<Entry>> INFLIGHT = new ConcurrentHashMap<>();
+    private static final Map<String, Long> RETRY_AFTER = new ConcurrentHashMap<>();
+
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+
+    private static ExecutorService executor;
+    private static Path cacheFile;
+
+    private SkinService() {
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    public static synchronized void init(Path file) {
+        cacheFile = file;
+        CACHE.clear();
+        if (Files.exists(file)) {
+            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                Map<String, Entry> loaded = GSON.fromJson(reader, new TypeToken<Map<String, Entry>>() { }.getType());
+                if (loaded != null) {
+                    CACHE.putAll(loaded);
+                }
+                LOGGER.info("[PremiumSkinFix] Loaded {} cached skin entries.", CACHE.size());
+            } catch (Exception e) {
+                LOGGER.warn("[PremiumSkinFix] Could not read the skin cache, starting empty.", e);
+            }
+        }
+    }
+
+    public static synchronized void shutdown() {
+        if (executor != null) {
+            executor.shutdown();
+            executor = null;
+        }
+        saveCache();
+    }
+
+    private static synchronized ExecutorService executor() {
+        if (executor == null) {
+            executor = Executors.newFixedThreadPool(2, runnable -> {
+                Thread thread = new Thread(runnable, "PremiumSkinFix-Lookup");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+        return executor;
+    }
+
+    // ------------------------------------------------------------------ lookup
+
+    /**
+     * Returns the skin entry for a name, waiting at most {@code waitMs} for Mojang if it is not cached.
+     * Returns {@code null} when nothing is known yet (the lookup keeps running in the background).
+     * A stale cached entry is returned if Mojang cannot be reached.
+     */
+    public static Entry lookup(String name, long waitMs) {
+        String key = name.toLowerCase(Locale.ROOT);
+        Entry cached = CACHE.get(key);
+        if (cached != null && isFresh(cached)) {
+            return cached;
+        }
+
+        Long retryAfter = RETRY_AFTER.get(key);
+        if (retryAfter != null && retryAfter > System.currentTimeMillis()) {
+            return cached;
+        }
+
+        CompletableFuture<Entry> future = INFLIGHT.computeIfAbsent(key, k ->
+                CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return fetchAndStore(k);
+                    } finally {
+                        INFLIGHT.remove(k);
+                    }
+                }, executor()));
+
+        if (waitMs <= 0) {
+            return cached;
+        }
+
+        try {
+            Entry fresh = future.get(waitMs, TimeUnit.MILLISECONDS);
+            return fresh != null ? fresh : cached;
+        } catch (TimeoutException e) {
+            LOGGER.info("[PremiumSkinFix] Lookup for '{}' is taking longer than {} ms; it will finish in the background.", name, waitMs);
+            return cached;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return cached;
+        } catch (ExecutionException e) {
+            LOGGER.warn("[PremiumSkinFix] Lookup for '{}' failed.", name, e.getCause());
+            return cached;
+        }
+    }
+
+    private static boolean isFresh(Entry entry) {
+        long ttl = entry.found
+                ? SkinFixConfig.CACHE_HOURS.get() * 3_600_000L
+                : SkinFixConfig.NEGATIVE_CACHE_MINUTES.get() * 60_000L;
+        return System.currentTimeMillis() - entry.fetchedAt < ttl;
+    }
+
+    private static Entry fetchAndStore(String key) {
+        Entry result = fetch(key);
+        if (result == null) {
+            RETRY_AFTER.put(key, System.currentTimeMillis() + ERROR_BACKOFF_MS);
+            return null;
+        }
+        RETRY_AFTER.remove(key);
+        CACHE.put(key, result);
+        saveCache();
+        return result;
+    }
+
+    // ------------------------------------------------------------------ Mojang API
+
+    /** Returns an entry for found / not found, or {@code null} when the lookup failed (network, rate limit...). */
+    private static Entry fetch(String name) {
+        try {
+            HttpResponse<String> profileResponse = get("https://api.mojang.com/users/profiles/minecraft/" + name);
+            int status = profileResponse.statusCode();
+            if (status == 204 || status == 404) {
+                return notFound();
+            }
+            if (status != 200) {
+                LOGGER.warn("[PremiumSkinFix] Mojang returned HTTP {} while looking up '{}'.", status, name);
+                return null;
+            }
+
+            JsonObject profile = JsonParser.parseString(profileResponse.body()).getAsJsonObject();
+            if (!profile.has("id")) {
+                return notFound();
+            }
+            String id = profile.get("id").getAsString();
+            if (!HEX_UUID.matcher(id).matches()) {
+                return notFound();
+            }
+
+            HttpResponse<String> sessionResponse = get(
+                    "https://sessionserver.mojang.com/session/minecraft/profile/" + id + "?unsigned=false");
+            status = sessionResponse.statusCode();
+            if (status == 204 || status == 404) {
+                return notFound();
+            }
+            if (status != 200) {
+                LOGGER.warn("[PremiumSkinFix] Mojang session server returned HTTP {} for '{}'.", status, name);
+                return null;
+            }
+
+            JsonObject session = JsonParser.parseString(sessionResponse.body()).getAsJsonObject();
+            JsonArray properties = session.has("properties") ? session.getAsJsonArray("properties") : new JsonArray();
+            for (JsonElement element : properties) {
+                JsonObject property = element.getAsJsonObject();
+                if (property.has("name") && "textures".equals(property.get("name").getAsString())
+                        && property.has("value") && property.has("signature")) {
+                    Entry entry = new Entry();
+                    entry.found = true;
+                    entry.value = property.get("value").getAsString();
+                    entry.signature = property.get("signature").getAsString();
+                    entry.fetchedAt = System.currentTimeMillis();
+                    return entry;
+                }
+            }
+            return notFound();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception e) {
+            LOGGER.warn("[PremiumSkinFix] Could not look up '{}': {}", name, e.toString());
+            return null;
+        }
+    }
+
+    private static Entry notFound() {
+        Entry entry = new Entry();
+        entry.found = false;
+        entry.fetchedAt = System.currentTimeMillis();
+        return entry;
+    }
+
+    private static HttpResponse<String> get(String url) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(5))
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    // ------------------------------------------------------------------ disk cache
+
+    private static synchronized void saveCache() {
+        if (cacheFile == null) {
+            return;
+        }
+        Path tmp = cacheFile.resolveSibling(cacheFile.getFileName() + ".tmp");
+        try {
+            Files.createDirectories(cacheFile.getParent());
+            try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                GSON.toJson(new TreeMap<>(CACHE), writer);
+            }
+            Files.move(tmp, cacheFile, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            LOGGER.warn("[PremiumSkinFix] Could not save the skin cache.", e);
+        }
+    }
+}
